@@ -256,6 +256,7 @@
   .g-btn.sm{font-size:13px;padding:10px 6px;flex:1 1 0;text-transform:none;letter-spacing:0;white-space:nowrap}
   .g-row.tools{flex-wrap:nowrap;gap:6px}
   .g-btn:disabled{opacity:.4;cursor:default;transform:none}
+  .g-part{font-size:13px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--yellow);margin-bottom:2px}.g-part[hidden]{display:none}
   .g-bar{height:8px;border-radius:99px;background:rgba(255,255,255,.2);overflow:hidden}.g-bar i{display:block;height:100%;background:var(--yellow);border-radius:99px;transition:width .3s}
   .g-tip{font-size:14px;opacity:.85;margin:0}
   .g-dl{display:grid;gap:8px;margin-top:4px;padding-top:14px;border-top:1px solid rgba(255,255,255,.2)}.g-dl h3{margin:0 0 2px}
@@ -264,9 +265,6 @@
   .g-say{font-size:17px;line-height:1.45;margin:0;font-weight:600;height:6em;overflow-y:auto}
   .g-step .g-spec{min-height:2.9em}
   .g-step{height:104px;overflow:hidden}
-  .g-dots{display:flex;flex-wrap:wrap;gap:5px}
-  .g-dots button{width:30px;height:30px;border-radius:99px;font-size:12px;font-weight:800;background:rgba(255,255,255,.16);color:#fff}
-  .g-dots button.done{background:rgba(255,255,255,.55);color:var(--blue)}.g-dots button.cur{background:var(--yellow);color:var(--ink)}
   @media (max-width:1000px){.g-grid{grid-template-columns:1fr}.g-panel{position:static}}
 
   /* keep content clear of the side menu on medium screens */
@@ -527,7 +525,7 @@ document.getElementById('modelSearch').addEventListener('submit',e=>{e.preventDe
     let pieces;
     if(it.type==='2d')pieces=it.design.pieces.filter(p=>Array.isArray(p)&&p.length>=4).map(p=>[int(p[0]),int(p[1]),p[2]?1:0,col(p[3])]);
     else pieces=it.design.pieces.filter(p=>p&&Array.isArray(p.p)&&p.p.length===3&&['F','S','T'].includes(p.o))
-      .map(p=>{const q={c:col(p.c),p:p.p.map(int),o:p.o,r:p.r?1:0,n:p.n?String(p.n).slice(0,300):''},a=normA(p.a);if(a)q.a=a;return q});
+      .map(p=>{const q={c:col(p.c),p:p.p.map(v=>Number.isFinite(+v)?Math.round(+v*100)/100:0),o:p.o,r:p.r?1:0,n:p.n?String(p.n).slice(0,300):''},a=normA(p.a);if(a)q.a=a;if(Number.isInteger(+p.g)&&+p.g>0&&+p.g<100)q.g=+p.g;return q});
     if(!pieces.length)return null;
     return {id,type:it.type,title:String(it.title||'Untitled').slice(0,60),desc:String(it.desc||'').slice(0,300),thumb:okThumb(it.thumb)?it.thumb:'',colors,pieces,size:int(it.design.size)};
   }
@@ -696,46 +694,60 @@ document.getElementById('modelSearch').addEventListener('submit',e=>{e.preventDe
     const N=g.pieces.length,t=counts(g,p=>p.c),cn=k=>g.colors[k].n,ch=k=>g.colors[k].h;
     const desc=p=>`${cn(p.c)} · ${ORI[p.o]}${p.o==='T'?'':p.r?', na vertical':', na horizontal'}${p.a?', inclinada':''}`;
     let step=1,ghostOn=false,timer=null,dead=false,G=null;
+    /* Parts: with two or more parts, each part is built on its own (only its pieces show), then one step puts them together,
+       then any pieces without a part go on. Without parts it is the usual one-piece-per-step build. */
+    const PARTS=[...new Set(g.pieces.map(p=>p.g).filter(Boolean))],split=PARTS.length>=2,SEQ=[];
+    if(!split)g.pieces.forEach((p,i)=>SEQ.push({i}));
+    else{PARTS.forEach((id,k)=>{const idx=g.pieces.map((p,i)=>p.g===id?i:-1).filter(i=>i>=0);idx.forEach((i,j)=>SEQ.push({i,part:k+1,j:j+1,n:idx.length}))});
+      SEQ.push({join:true});const rest=g.pieces.map((p,i)=>p.g&&PARTS.includes(p.g)?-1:i).filter(i=>i>=0);rest.forEach((i,j)=>SEQ.push({i,after:true,j:j+1,n:rest.length}))}
+    const NS=SEQ.length,partNo=i=>split&&g.pieces[i].g?PARTS.indexOf(g.pieces[i].g)+1:0;
+    /* what shows at step s: in a part, only that part; from the joining step on, everything built so far */
+    function shown(s){const E=SEQ[s-1],on=new Set();
+      for(let k=0;k<s;k++){const e=SEQ[k];if(e.i===undefined)continue;if(E.part&&e.part!==E.part)continue;on.add(e.i)}
+      if(E.join)g.pieces.forEach((p,i)=>{if(partNo(i))on.add(i)});
+      const ghost=E.part?new Set(g.pieces.map((p,i)=>partNo(i)===E.part?i:-1).filter(i=>i>=0)):null;
+      return {on,hl:E.i===undefined?-1:E.i,ghost,join:!!E.join}}
     app.innerHTML=`<div class="g-grid"><div class="g-stage g3" id="g3stage"><div class="g-hint"><span>Arraste para girar</span><span>Role ou use dois dedos para o zoom</span></div><p class="g-load" id="g3load">Carregando a visualização 3D…</p></div>
       <aside class="g-panel" aria-live="polite">
-        <div class="g-step"><div class="g-sw" id="g3sw"></div><div><div class="g-big" id="g3num"></div><div class="g-spec" id="g3spec"></div></div></div>
+        <div class="g-step"><div class="g-sw" id="g3sw"></div><div><div class="g-part" id="g3part" hidden></div><div class="g-big" id="g3num"></div><div class="g-spec" id="g3spec"></div></div></div>
         <p class="g-say" id="g3say"></p>
         <div class="g-row"><button class="g-btn ghost" id="g3prev">Voltar</button><button class="g-btn" id="g3next">Próxima peça</button></div>
-        <div class="g-dots" id="g3dots"></div>
         <div class="g-row tools"><button class="g-btn ghost sm" id="g3ghost" title="Mostrar a forma final">Ver forma</button><button class="g-btn ghost sm" id="g3reset">Recentralizar</button></div>
         <h3>Peças necessárias</h3><ul class="g-parts" id="g3parts"></ul>
       </aside></div>`;
     const $=id=>app.querySelector('#'+id),stage=$('g3stage');
     const svgPiece=p=>`<svg viewBox="-2.9 -2.9 5.8 5.8" aria-hidden="true"><path d="${PPATH}" transform="rotate(${p.r?90:0})${p.o==='T'?' scale(1 .62)':''}" fill="${ch(p.c)}" stroke="#00000066" stroke-width=".08"/></svg>`;
+    const label=s=>{const E=SEQ[s-1];if(!split)return `Passo ${s}/${N}`;if(E.join)return 'Junte as partes';
+      return E.part?`Parte ${E.part}/${PARTS.length} · Passo ${E.j}/${E.n}`:`Montagem final · Passo ${E.j}/${E.n}`};
     function ui(){
-      const p=g.pieces[step-1];
-      $('g3num').innerHTML=`${step}<small> / ${N}</small>`;$('g3sw').innerHTML=svgPiece(p);$('g3spec').textContent='1 × '+desc(p);
-      $('g3say').textContent=p.n||'';
-      $('g3prev').disabled=step<=1;$('g3next').disabled=step>=N;$('g3next').textContent=step>=N?'Pronto!':'Próxima peça';
-      $('g3dots').innerHTML=g.pieces.map((_,i)=>`<button data-i="${i+1}" class="${i+1===step?'cur':i+1<step?'done':''}" aria-label="Passo ${i+1}">${i+1}</button>`).join('');
-      const u={};g.pieces.forEach((q,i)=>{if(i<step)u[q.c]=(u[q.c]||0)+1});
-      $('g3parts').innerHTML=Object.keys(t).sort((a,b)=>t[b]-t[a]).map(k=>`<li class="${k===p.c?'hot':''}">${swatch(ch(k))}<span>${esc(cn(k))}</span><b>${u[k]||0} de ${t[k]}</b></li>`).join('');
-      stepBar({title:`Passo ${step}/${N}`,sub:p.n||('1 × '+desc(p)),canPrev:step>1,canNext:step<N,prev:()=>{stop();go(step-1,false)},next:()=>{stop();go(step+1)}});
-      G&&G.look();G&&G.focus(step-1);
+      const E=SEQ[step-1],p=E.i===undefined?null:g.pieces[E.i];
+      $('g3num').innerHTML=`${step}<small> / ${NS}</small>`;
+      $('g3part').hidden=!split;if(split)$('g3part').textContent=E.join?'Junte as partes':E.part?`Parte ${E.part} de ${PARTS.length}`:'Montagem final';$('g3sw').innerHTML=p?svgPiece(p):'';$('g3spec').textContent=p?'1 × '+desc(p):'Encaixe as partes';
+      $('g3say').textContent=p&&p.n||'';
+      $('g3prev').disabled=step<=1;$('g3next').disabled=step>=NS;$('g3next').textContent=step>=NS?'Pronto!':SEQ[step]&&SEQ[step].join?'Juntar as partes':'Próxima peça';
+      const u={};SEQ.slice(0,step).forEach(e=>{if(e.i!==undefined){const c=g.pieces[e.i].c;u[c]=(u[c]||0)+1}});
+      $('g3parts').innerHTML=Object.keys(t).sort((a,b)=>t[b]-t[a]).map(k=>`<li class="${p&&k===p.c?'hot':''}">${swatch(ch(k))}<span>${esc(cn(k))}</span><b>${u[k]||0} de ${t[k]}</b></li>`).join('');
+      stepBar({title:label(step),sub:p?(p.n||('1 × '+desc(p))):'Encaixe as partes',canPrev:step>1,canNext:step<NS,prev:()=>{stop();go(step-1,false)},next:()=>{stop();go(step+1)}});
+      G&&G.look();G&&G.focus();
     }
-    function go(k,anim){k=Math.max(1,Math.min(N,k));const fwd=k===step+1;step=k;ui();if((anim??fwd)&&G)G.drop(k-1)}
+    function go(k,anim){k=Math.max(1,Math.min(NS,k));const fwd=k===step+1;step=k;ui();const E=SEQ[k-1];if(G){if(E.join)G.join();else if((anim??fwd)&&E.i!==undefined)G.drop(E.i)}}
     function stop(){if(timer){clearInterval(timer);timer=null}}
     $('g3next').onclick=()=>{stop();go(step+1)};$('g3prev').onclick=()=>{stop();go(step-1,false)};
-    $('g3dots').onclick=e=>{const b=e.target.closest('[data-i]');if(b){stop();go(+b.dataset.i,true)}};
-    $('g3reset').onclick=()=>{if(G){G.fit();G.focus(step-1,true)}};
+
+    $('g3reset').onclick=()=>{if(G){G.fit();G.focus(true)}};
     $('g3ghost').onclick=()=>{ghostOn=!ghostOn;$('g3ghost').textContent=ghostOn?'Ocultar forma':'Ver forma';$('g3ghost').title=ghostOn?'Ocultar a forma final':'Mostrar a forma final';ui()};
     const key=e=>{if(page.hidden||e.target.closest('input,textarea'))return;if(e.key==='ArrowRight'){stop();go(step+1)}else if(e.key==='ArrowLeft'){stop();go(step-1,false)}};
     document.addEventListener('keydown',key);
     ui();
 
-    lib('https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js').then(()=>{if(dead)return;G=scene3D(stage,g,()=>({step,ghostOn}));
-      $('g3load').remove();if(!G){stage.insertAdjacentHTML('beforeend','<p class="g-load">A visualização 3D não conseguiu abrir neste navegador. Os passos ao lado continuam funcionando.</p>')}else{G.fit();G.focus(step-1,true);G.look();G.drop(0)}})
+    lib('https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js').then(()=>{if(dead)return;G=scene3D(stage,g,()=>({...shown(step),ghostOn}),partNo);
+      $('g3load').remove();if(!G){stage.insertAdjacentHTML('beforeend','<p class="g-load">A visualização 3D não conseguiu abrir neste navegador. Os passos ao lado continuam funcionando.</p>')}else{G.fit();G.focus(true);G.look();if(SEQ[step-1].i!==undefined)G.drop(SEQ[step-1].i)}})
       .catch(()=>{if(dead)return;const l=$('g3load');if(l)l.textContent='A visualização 3D precisa de conexão com a internet. Os passos ao lado continuam funcionando.'});
     return {destroy(){dead=true;stop();document.removeEventListener('keydown',key);if(G)G.destroy()}};
   }
 
   /* the same 3D pieces, light and camera as the build creator */
-  function scene3D(stage,g,state){
+  function scene3D(stage,g,state,partNo=()=>0){
     try{
       const THREE=window.THREE,R=new THREE.WebGLRenderer({antialias:true,alpha:true});R.setPixelRatio(Math.min(devicePixelRatio,2));
       R.shadowMap.enabled=true;R.shadowMap.type=THREE.PCFSoftShadowMap;stage.prepend(R.domElement);
@@ -764,6 +776,15 @@ document.getElementById('modelSearch').addEventListener('submit',e=>{e.preventDe
         const m=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color:col,roughness:.38,metalness:0}));m.castShadow=true;
         m.add(new THREE.LineSegments(edges,new THREE.LineBasicMaterial({color:col.clone().multiplyScalar(.5)})));
         orient(m,p.o,p.r,p.a);m.position.set(...p.p);m.userData={i,base:p.p[1],col};group.add(m)});
+      /* joining step: each part starts pulled away from the middle of the build, then slides into place */
+      const OFF=new Map();{const ids=[...new Set(g.pieces.map((p,i)=>partNo(i)).filter(Boolean))];
+        if(ids.length>1){const ctr=pts=>[0,1,2].map(k=>pts.reduce((s,v)=>s+v[k],0)/pts.length),all=g.pieces.filter((p,i)=>partNo(i)).map(p=>p.p),C=ctr(all);
+          ids.forEach((id,k)=>{const mine=g.pieces.filter((p,i)=>partNo(i)===id).map(p=>p.p),c=ctr(mine);
+            let d=[c[0]-C[0],Math.max(0,c[1]-C[1]),c[2]-C[2]],L=Math.hypot(...d);
+            if(L<.5){const a=k/ids.length*2*Math.PI;d=[Math.cos(a),0,Math.sin(a)];L=1}
+            const r=Math.max(...mine.map(v=>Math.hypot(v[0]-c[0],v[1]-c[1],v[2]-c[2])))+3;OFF.set(id,d.map(x=>x/L*(r+2)))})}}
+      let jx=0,jAnim=null;
+      const at=(i,f)=>{const p=g.pieces[i].p,o=OFF.get(partNo(i));return o&&f?[p[0]+o[0]*f,p[1]+o[1]*f,p[2]+o[2]*f]:p};
       const orb={theta:.75,phi:1.1,dist:48,t:new THREE.Vector3(0,5,0)};
       /* the camera goes all the way round sideways, and up and down from straight above (north pole) to straight below (south pole), never past them, so the model is never upside down */
       const PHI_MIN=.02,PHI_MAX=Math.PI-.02;
@@ -777,7 +798,10 @@ document.getElementById('modelSearch').addEventListener('submit',e=>{e.preventDe
           m.position.y=m.userData.base+(1-e)*5;m.material.transparent=t<1;m.material.opacity=.25+.75*e;if(t>=1){anim=null;G.look()}}else anim=null}
         /* the view slides to keep the current piece in the centre */
         if(glide){const t=Math.min(1,(now-glide.t0)/(reduce.matches?1:450)),e=1-(1-t)**3,a=glide.from,b=glide.to;
-          orb.t.set(a[0]+(b[0]-a[0])*e,a[1]+(b[1]-a[1])*e,a[2]+(b[2]-a[2])*e);place();if(t>=1)glide=null}
+          orb.t.set(a[0]+(b[0]-a[0])*e,a[1]+(b[1]-a[1])*e,a[2]+(b[2]-a[2])*e);if(glide.d)orb.dist=glide.d[0]+(glide.d[1]-glide.d[0])*e;place();if(t>=1)glide=null}
+        /* parts wait apart for a moment, then slide together */
+        if(jAnim){const t=Math.max(0,Math.min(1,(now-jAnim.t0-(reduce.matches?0:700))/(reduce.matches?1:1300))),e=t<.5?2*t*t:1-(-2*t+2)**2/2;
+          jx=1-e;group.children.forEach((m,i)=>{if(OFF.has(partNo(i)))m.position.set(...at(i,jx))});if(t>=1)jAnim=null}
         R.render(scene,cam);requestAnimationFrame(loop)};
       requestAnimationFrame(loop);
       // turning and zooming
@@ -793,20 +817,21 @@ document.getElementById('modelSearch').addEventListener('submit',e=>{e.preventDe
       stage.addEventListener('pointerdown',pd);stage.addEventListener('pointermove',pm);stage.addEventListener('pointerup',pu);stage.addEventListener('pointercancel',pu);
       stage.addEventListener('wheel',wh,{passive:false});stage.addEventListener('contextmenu',e=>e.preventDefault());
       const G={
-        look(){const{step,ghostOn}=state();
-          group.children.forEach((m,i)=>{const mt=m.material,u=m.userData,on=i<step,hl=on&&i===step-1;
+        look(){const st=state(),ghostOn=st.ghostOn,ghost=st.ghost;if(!st.join){jAnim=null;jx=0}
+          group.children.forEach((m,i)=>{const mt=m.material,u=m.userData,on=st.on.has(i),hl=on&&i===st.hl;
             const want=hl?stripes(u.col):null;if(mt.map!==want){mt.map=want;mt.color.copy(want?WHITE:u.col);mt.needsUpdate=true}
-            m.visible=on||ghostOn;if(!anim||anim.i!==i)m.position.y=u.base;m.castShadow=on;m.children[0].visible=on;
+            m.visible=on||(ghostOn&&(!ghost||ghost.has(i)));if(!anim||anim.i!==i)m.position.set(...at(i,jx));m.castShadow=on;m.children[0].visible=on;
             if(!anim||anim.i!==i){mt.transparent=!on;mt.opacity=on?1:.1;mt.depthWrite=on}})},
         drop(i){anim={i,t0:performance.now()};G.look()},
-        /* centre of the pieces placed so far (steps 1..i+1): the box around all their cells */
-        focus(i,now){if(!g.pieces[i])return;const lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9];
-          g.pieces.slice(0,i+1).forEach(p=>PW.forEach(([u0,v0])=>{let u=u0,v=v0;if(p.r)[u,v]=[v,u];const d=p.o==='F'?[u,v,0]:p.o==='S'?[0,v,u]:[u,0,v];
-            for(let k=0;k<3;k++){const c=p.p[k]+d[k];if(c<lo[k])lo[k]=c;if(c>hi[k])hi[k]=c}}));
-          const to=[0,1,2].map(k=>(lo[k]+hi[k])/2);
+        join(){jx=1;jAnim={t0:performance.now()};G.look();G.focus()},
+        /* centre of the pieces showing so far: the box around all their cells. On the joining step it frames the parts pulled apart. */
+        focus(now){const st=state();if(!st.on.size)return;const lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9];
+          st.on.forEach(i=>{const p=g.pieces[i],q=at(i,st.join?1:0);PW.forEach(([u0,v0])=>{let u=u0,v=v0;if(p.r)[u,v]=[v,u];const d=p.o==='F'?[u,v,0]:p.o==='S'?[0,v,u]:[u,0,v];
+            for(let k=0;k<3;k++){const c=q[k]+d[k];if(c<lo[k])lo[k]=c;if(c>hi[k])hi[k]=c}})});
+          const to=[0,1,2].map(k=>(lo[k]+hi[k])/2),d=st.join?[orb.dist,Math.max(orb.dist,Math.max(hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2],6)*2.1)]:null;
           if(now){glide=null;orb.t.set(...to);place();return}
-          if(Math.abs(orb.t.x-to[0])+Math.abs(orb.t.y-to[1])+Math.abs(orb.t.z-to[2])<1e-3&&!glide)return;
-          glide={from:[orb.t.x,orb.t.y,orb.t.z],to,t0:performance.now()}},
+          if(Math.abs(orb.t.x-to[0])+Math.abs(orb.t.y-to[1])+Math.abs(orb.t.z-to[2])<1e-3&&!glide&&!d)return;
+          glide={from:[orb.t.x,orb.t.y,orb.t.z],to,d,t0:performance.now()}},
         fit(){const box=new THREE.Box3();group.children.forEach(m=>box.expandByObject(m));
           if(box.isEmpty()){orb.t.set(0,3,0);orb.dist=40}else{const s=box.getSize(new THREE.Vector3());box.getCenter(orb.t);orb.dist=Math.max(s.x,s.y,s.z,6)*2.3}
           orb.theta=.75;orb.phi=1.1;place()},
